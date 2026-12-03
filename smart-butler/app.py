@@ -1,5 +1,4 @@
 import streamlit as st
-import re
 from datetime import datetime, timedelta
 
 # 網頁基本設定（支援 iOS 加入主畫面全螢幕模式）
@@ -10,47 +9,55 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
+
+# 1. 物件導向資料模型 (對應講義 Ch.2 OOP)
+class StudyTask:
+    def __init__(self, name: str, total_hours: float):
+        self.name = name
+        self.total_mins = int(round(total_hours * 60))
+        self.remaining = self.total_mins
+        self.part = 1
+
+
+# 2. 排序演算法：插入排序法 (對應講義 Ch.8.3 Insertion Sort)
+def insertion_sort_tasks(tasks: list[StudyTask], order_mode: str) -> list[StudyTask]:
+    arr = tasks.copy()
+    if order_mode == "none":
+        return arr
+
+    for i in range(1, len(arr)):
+        key = arr[i]
+        j = i - 1
+        if order_mode == "asc":
+            # 短時間優先
+            while j >= 0 and arr[j].total_mins > key.total_mins:
+                arr[j + 1] = arr[j]
+                j -= 1
+        elif order_mode == "desc":
+            # 長時間優先
+            while j >= 0 and arr[j].total_mins < key.total_mins:
+                arr[j + 1] = arr[j]
+                j -= 1
+        arr[j + 1] = key
+    return arr
+
+
+# 3. 智能管家排程核心
 class SmartSchedulerLogic:
-    @staticmethod
-    def parse_duration_minutes(text: str) -> int:
-        text = text.replace("兩", "2").replace("半", ".5")
-        total_mins = 0
-        hr_match = re.search(r'(\d+(?:\.\d+)?)\s*(?:個?小時|hr|h)', text, re.IGNORECASE)
-        if hr_match:
-            total_mins += int(float(hr_match.group(1)) * 60)
-        min_match = re.search(r'(\d+)\s*(?:分鐘|分|min|m)(?!\w)', text, re.IGNORECASE)
-        if min_match:
-            total_mins += int(min_match.group(1))
-        if total_mins == 0:
-            num_match = re.search(r'(\d+(?:\.\d+)?)', text)
-            if num_match:
-                val = float(num_match.group(1))
-                total_mins = int(val * 60) if val <= 10 else int(val)
-        return total_mins
-
-    @classmethod
-    def parse_tasks(cls, raw_text: str) -> list[dict]:
-        lines = re.split(r'[\n,，、]+', raw_text.strip())
-        tasks = []
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            mins = cls.parse_duration_minutes(line)
-            if mins <= 0:
-                continue
-            name = re.sub(r'(\d+(?:\.\d+)?|兩|半)\s*(?:個?小時|hr|h|分鐘|分|min|m)?', '', line, flags=re.IGNORECASE).strip()
-            if not name:
-                name = "專注活動"
-            tasks.append({"name": name, "remaining": mins, "part": 1, "total_mins": mins})
-        return tasks
-
     @staticmethod
     def format_time(dt: datetime) -> str:
         return dt.strftime("%H:%M")
 
     @classmethod
-    def generate_schedule(cls, wake_t, sleep_t, custom_rest_mins: int, mode: str, raw_tasks: str):
+    def generate_schedule(
+        cls,
+        wake_t,
+        sleep_t,
+        custom_rest_mins: int,
+        exec_mode: str,
+        sort_mode: str,
+        tasks: list[StudyTask]
+    ):
         base_date = datetime(2026, 1, 1)
         wake_dt = base_date.replace(hour=wake_t.hour, minute=wake_t.minute)
         sleep_dt = base_date.replace(hour=sleep_t.hour, minute=sleep_t.minute)
@@ -58,10 +65,13 @@ class SmartSchedulerLogic:
         if sleep_dt <= wake_dt:
             sleep_dt += timedelta(days=1)
 
-        tasks = cls.parse_tasks(raw_tasks)
         if not tasks:
-            return [], "主人，您似乎還沒有輸入有效的活動與時間喔！"
+            return [], "主人，請至少輸入一筆有效的項目與時間喔！"
 
+        # 先依使用者選擇的方式進行插入排序
+        tasks = insertion_sort_tasks(tasks, sort_mode)
+
+        # 自動建立三餐時段
         meals = []
         if wake_dt.hour < 10 or (wake_dt.hour == 10 and wake_dt.minute <= 30):
             bf_start = wake_dt + timedelta(minutes=30)
@@ -80,13 +90,14 @@ class SmartSchedulerLogic:
         schedule = []
         curr = wake_dt
 
+        # 起床儀式
         morning_prep_end = min(wake_dt + timedelta(minutes=30), sleep_dt)
         if morning_prep_end > curr:
             schedule.append({
-                "時間區段": f"{cls.format_time(curr)} - {cls.format_time(morning_prep_end)}",
-                "類別": "生活儀式",
-                "活動內容": "☀️ 起床洗漱、喝杯溫水喚醒大腦",
-                "管家備註": "開啟美好的一天"
+                "time": f"{cls.format_time(curr)} - {cls.format_time(morning_prep_end)}",
+                "type": "生活儀式",
+                "title": "☀️ 起床洗漱、喝杯溫水喚醒大腦",
+                "note": "開啟美好的一天"
             })
             curr = morning_prep_end
 
@@ -97,10 +108,10 @@ class SmartSchedulerLogic:
             upcoming_meal = next((m for m in meals if m["start"] >= curr), None)
             if upcoming_meal and curr == upcoming_meal["start"]:
                 schedule.append({
-                    "時間區段": f"{cls.format_time(curr)} - {cls.format_time(upcoming_meal['end'])}",
-                    "類別": "三餐補給",
-                    "活動內容": upcoming_meal["name"],
-                    "管家備註": "放下手邊工作，好好吃飯補充能量"
+                    "time": f"{cls.format_time(curr)} - {cls.format_time(upcoming_meal['end'])}",
+                    "type": "三餐補給",
+                    "title": upcoming_meal["name"],
+                    "note": "放下手邊工作，好好吃飯補充能量"
                 })
                 curr = upcoming_meal["end"]
                 need_rest = False
@@ -113,80 +124,80 @@ class SmartSchedulerLogic:
                 curr = next_barrier
                 continue
 
-            if any(t["remaining"] > 0 for t in tasks):
+            if any(t.remaining > 0 for t in tasks):
                 if need_rest and custom_rest_mins > 0:
                     rest_duration = min(custom_rest_mins, avail_mins)
                     end_rest = curr + timedelta(minutes=rest_duration)
                     schedule.append({
-                        "時間區段": f"{cls.format_time(curr)} - {cls.format_time(end_rest)}",
-                        "類別": "智能休息",
-                        "活動內容": f"☕ {rest_duration}分鐘中場休息",
-                        "管家備註": "伸展、喝水、遠眺放鬆大腦"
+                        "time": f"{cls.format_time(curr)} - {cls.format_time(end_rest)}",
+                        "type": "智能休息",
+                        "title": f"☕ {rest_duration}分鐘中場休息（伸展、喝水、遠眺）",
+                        "note": "讓大腦適度放鬆，提升下一階段效率"
                     })
                     curr = end_rest
                     need_rest = False
                     continue
 
-                while tasks[task_idx]["remaining"] <= 0:
+                while tasks[task_idx].remaining <= 0:
                     task_idx = (task_idx + 1) % len(tasks)
 
                 current_task = tasks[task_idx]
-                chunk_mins = min(60, current_task["remaining"], avail_mins)
+                chunk_mins = min(60, current_task.remaining, avail_mins)
 
-                if chunk_mins < 15 and avail_mins < current_task["remaining"]:
+                if chunk_mins < 15 and avail_mins < current_task.remaining:
                     end_buf = curr + timedelta(minutes=avail_mins)
                     schedule.append({
-                        "時間區段": f"{cls.format_time(curr)} - {cls.format_time(end_buf)}",
-                        "類別": "自由緩衝",
-                        "活動內容": "🌿 餐前/睡前彈性緩衝",
-                        "管家備註": "整理桌面、準備下一階段"
+                        "time": f"{cls.format_time(curr)} - {cls.format_time(end_buf)}",
+                        "type": "自由緩衝",
+                        "title": "🌿 餐前/睡前彈性緩衝時間",
+                        "note": "整理桌面、準備下一階段"
                     })
                     curr = end_buf
                     continue
 
                 end_task = curr + timedelta(minutes=chunk_mins)
-                is_split = current_task["total_mins"] > 60
-                part_label = f" (第 {current_task['part']} 階段)" if is_split else ""
+                is_split = current_task.total_mins > 60
+                part_label = f" (第 {current_task.part} 階段)" if is_split else ""
 
                 schedule.append({
-                    "時間區段": f"{cls.format_time(curr)} - {cls.format_time(end_task)}",
-                    "類別": "專注任務",
-                    "活動內容": f"📌 {current_task['name']}{part_label}",
-                    "管家備註": f"本段執行 {chunk_mins} 分鐘"
+                    "time": f"{cls.format_time(curr)} - {cls.format_time(end_task)}",
+                    "type": "專注任務",
+                    "title": f"📌 {current_task.name}{part_label}",
+                    "note": f"本段執行 {chunk_mins} 分鐘"
                 })
 
                 curr = end_task
-                current_task["remaining"] -= chunk_mins
+                current_task.remaining -= chunk_mins
 
-                if current_task["remaining"] > 0:
-                    current_task["part"] += 1
+                if current_task.remaining > 0:
+                    current_task.part += 1
 
-                if any(t["remaining"] > 0 for t in tasks):
+                if any(t.remaining > 0 for t in tasks):
                     if custom_rest_mins > 0:
                         need_rest = True
-                    if mode == "interleave":
+                    if exec_mode == "interleave":
                         task_idx = (task_idx + 1) % len(tasks)
-                    elif mode == "sequential" and current_task["remaining"] <= 0:
+                    elif exec_mode == "sequential" and current_task.remaining <= 0:
                         task_idx = (task_idx + 1) % len(tasks)
             else:
                 end_free = next_barrier
                 schedule.append({
-                    "時間區段": f"{cls.format_time(curr)} - {cls.format_time(end_free)}",
-                    "類別": "自由時間",
-                    "活動內容": "✨ 自由支配 / 休閒娛樂",
-                    "管家備註": "今日預定任務已全數規劃完畢！"
+                    "time": f"{cls.format_time(curr)} - {cls.format_time(end_free)}",
+                    "type": "自由時間",
+                    "title": "✨ 自由支配 / 休閒娛樂 / 彈性預留",
+                    "note": "今日預定任務已全數規劃完畢！"
                 })
                 curr = end_free
 
         schedule.append({
-            "時間區段": f"{cls.format_time(sleep_dt)} - 隔日",
-            "類別": "睡眠休息",
-            "活動內容": "🌙 晚安，準備就寢",
-            "管家備註": "保持充足睡眠，明天繼續加油！"
+            "time": f"{cls.format_time(sleep_dt)} - 隔日",
+            "type": "睡眠休息",
+            "title": "🌙 晚安，準備就寢",
+            "note": "保持充足睡眠，明天繼續加油！"
         })
 
-        unscheduled = [f"{t['name']}(剩{t['remaining']}分)" for t in tasks if t["remaining"] > 0]
-        mode_text = "「單項徹底完成」" if mode == "sequential" else "「多項穿插交替」"
+        unscheduled = [f"{t.name}(剩{t.remaining}分)" for t in tasks if t.remaining > 0]
+        mode_text = "「單項徹底完成」" if exec_mode == "sequential" else "「多項穿插交替」"
         if unscheduled:
             butler_msg = f"⚠️ 主人提醒（{mode_text}模式）：清醒時間扣掉三餐與休息後稍嫌不足，以下任務未能排完：{', '.join(unscheduled)}。"
         else:
@@ -194,51 +205,151 @@ class SmartSchedulerLogic:
 
         return schedule, butler_msg
 
-# --- 手機介面設計 ---
+
+# --- 4. iOS 手機版狀態管理（控制動態增減欄位） ---
+if "task_rows" not in st.session_state:
+    st.session_state.task_rows = [
+        {"id": 1, "name": "國文", "hours": 2.0},
+        {"id": 2, "name": "數學", "hours": 1.5},
+    ]
+    st.session_state.next_id = 3
+
+
+def add_row():
+    st.session_state.task_rows.append({"id": st.session_state.next_id, "name": "", "hours": 1.0})
+    st.session_state.next_id += 1
+
+
+def remove_row(row_id: int):
+    if len(st.session_state.task_rows) > 1:
+        st.session_state.task_rows = [r for r in st.session_state.task_rows if r["id"] != row_id]
+
+
+# --- 5. iOS 手機版觸控介面 ---
 st.title("🎩 AI 智能排程管家")
-st.caption("設定您的作息與待辦事項，管家自動為您拆分長時段、安插休息與三餐。")
+st.caption("專為手機觸控設計：支援動態欄位、插入排序法、長時段自動拆分與三餐標記。")
 
-# 1. 作息與休息時間設定（iOS 原生時間滾輪）
-col1, col2, col3 = st.columns(3)
-with col1:
-    wake_time = st.time_input("☀️ 起床時間", value=datetime.strptime("08:00", "%H:%M").time())
-with col2:
-    sleep_time = st.time_input("🌙 睡覺時間", value=datetime.strptime("23:00", "%H:%M").time())
-with col3:
-    rest_mins = st.number_input("☕ 休息(分鐘)", min_value=0, max_value=60, value=15, step=5)
+# 作息與休息設定（手機觸控滾輪與數字加減器）
+with st.container(border=True):
+    st.markdown("**⏰ 作息與休息設定**")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        wake_time = st.time_input("☀️ 起床時間", value=datetime.strptime("08:00", "%H:%M").time())
+    with c2:
+        sleep_time = st.time_input("🌙 睡覺時間", value=datetime.strptime("23:00", "%H:%M").time())
+    with c3:
+        rest_mins = st.number_input("☕ 休息(分鐘)", min_value=0, max_value=60, value=15, step=5)
 
-# 2. 排程模式選擇
-mode_choice = st.radio(
-    "🔀 活動安排方式：",
-    options=["一件事徹底做完，再做下一件（深度專注）", "不同活動每小時穿插交替做（保持新鮮感）"],
-    horizontal=False
-)
-mode_code = "sequential" if "徹底做完" in mode_choice else "interleave"
+# 排程模式與插入排序策略
+with st.container(border=True):
+    st.markdown("**⚙️ 排程與排序策略**")
+    exec_choice = st.radio(
+        "🔀 執行方式：",
+        options=["單項徹底完成（深度專注）", "每小時穿插交替（保持新鮮感）"],
+        horizontal=True
+    )
+    exec_mode = "sequential" if "徹底完成" in exec_choice else "interleave"
 
-# 3. 待辦事項輸入
-raw_tasks = st.text_area(
-    "📝 今天要做哪些事情與時長？（可用換行或逗號分隔）",
-    value="數學兩小時\n運動1小時\n寫Python程式2小時",
-    height=110
-)
+    sort_choice = st.selectbox(
+        "📊 排序順序（插入排序法）：",
+        options=["短時間優先 (成就感)", "長時間優先 (先難後易)", "依輸入順序"],
+        index=0
+    )
+    sort_map = {
+        "依輸入順序": "none",
+        "短時間優先 (成就感)": "asc",
+        "長時間優先 (先難後易)": "desc"
+    }
+    sort_mode = sort_map[sort_choice]
 
-# 4. 規劃按鈕
+# 動態欄位輸入區
+header_col1, header_col2 = st.columns([3, 1])
+with header_col1:
+    st.markdown("### 📝 學習 / 活動項目")
+with header_col2:
+    st.button("➕ 新增欄位", on_click=add_row, use_container_width=True)
+
+for idx, row in enumerate(st.session_state.task_rows):
+    rid = row["id"]
+    col_subj, col_hr, col_del = st.columns([3, 2, 1])
+    with col_subj:
+        row["name"] = st.text_input(
+            f"項目 #{idx + 1}",
+            value=row["name"],
+            placeholder="例如：英文",
+            key=f"subj_{rid}"
+        )
+    with col_hr:
+        row["hours"] = st.number_input(
+            "時數(小時)",
+            min_value=0.1,
+            max_value=24.0,
+            value=float(row["hours"]),
+            step=0.5,
+            key=f"hr_{rid}"
+        )
+    with col_del:
+        st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        st.button(
+            "✕",
+            key=f"del_{rid}",
+            on_click=remove_row,
+            args=(rid,),
+            disabled=(len(st.session_state.task_rows) <= 1),
+            use_container_width=True
+        )
+
+st.divider()
+
+# 執行規劃按鈕
 if st.button("✨ 請管家為我規劃今日行程", type="primary", use_container_width=True):
-    schedule, msg = SmartSchedulerLogic.generate_schedule(wake_time, sleep_time, rest_mins, mode_code, raw_tasks)
-    if not schedule:
-        st.warning(msg)
-    else:
-        if "⚠️" in msg:
+    tasks = []
+    has_error = False
+
+    for idx, row in enumerate(st.session_state.task_rows, start=1):
+        subj = row["name"].strip()
+        hrs = row["hours"]
+        if not subj:
+            st.warning(f"⚠️ 第 {idx} 列的「項目名稱」尚未填寫喔！")
+            has_error = True
+            break
+        tasks.append(StudyTask(subj, hrs))
+
+    if not has_error:
+        schedule, msg = SmartSchedulerLogic.generate_schedule(
+            wake_t=wake_time,
+            sleep_t=sleep_time,
+            custom_rest_mins=int(rest_mins),
+            exec_mode=exec_mode,
+            sort_mode=sort_mode,
+            tasks=tasks
+        )
+
+        if not schedule:
             st.warning(msg)
         else:
-            st.success(msg)
+            if "⚠️" in msg:
+                st.warning(msg)
+            else:
+                st.success(msg)
 
-        # 手機版卡片式時間軸顯示（比傳統表格更適合小螢幕閱讀）
-        st.subheader("📅 今日專屬時間表")
-        for item in schedule:
-            with st.container(border=True):
-                c_time, c_tag = st.columns([2, 1])
-                c_time.markdown(f"**⏰ {item['時間區段']}**")
-                c_tag.markdown(f"`{item['類別']}`")
-                st.markdown(f"#### {item['活動內容']}")
-                st.caption(item['管家備註'])
+            # 類別對應色標
+            badge_colors = {
+                "三餐補給": "orange",
+                "智能休息": "green",
+                "專注任務": "blue",
+                "生活儀式": "violet",
+                "睡眠休息": "gray",
+                "自由時間": "gray",
+                "自由緩衝": "gray",
+            }
+
+            st.subheader("📅 今日專屬時間表")
+            for item in schedule:
+                with st.container(border=True):
+                    c_time, c_tag = st.columns([3, 1])
+                    c_time.markdown(f"**⏰ {item['time']}**")
+                    color = badge_colors.get(item["type"], "gray")
+                    c_tag.markdown(f":{color}-background[**{item['type']}**]")
+                    st.markdown(f"#### {item['title']}")
+                    st.caption(item["note"])
